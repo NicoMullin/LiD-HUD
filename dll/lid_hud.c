@@ -84,6 +84,13 @@
  *        made when it loads, says which chests hold one; and the other
  *        blueprints still on the floor: a line when one is a ???, or each
  *        named, as the game names them or by their real names.
+ * 0.13.0: the stomach ("Stomach: 87%", orange while stamina drains faster,
+ *        green while it heals) - a new part, moved and set like the others;
+ *        the Route Guide's lines and the Tower Layout line are placed in the
+ *        layout mode too, while those plugins are on (written to their own
+ *        lid-route.ini / lid-towerlayout.ini); F8 still opens the layout mode
+ *        when the game has replaced its window's procedure (it does, a while
+ *        after starting) - the plugin hooks in front again.
  *
  * The HUD draws each weapon slot's durability as a bar. The plugin writes the
  * numbers on it - "45/60", "45" or "75%" - in the HUD's own font, through the
@@ -217,7 +224,8 @@ static void log_line(const char *fmt, ...)
  *   background_darkness=50 how dark the backgrounds below are, % (10 to 100)
  *
  *   Every part with text - [durability], [enemies], [floor], [rage], [bag],
- *   [effects], [run] - also takes background=1: a dark box behind its text.
+ *   [effects], [run], [stomach] - also takes background=1: a dark box behind
+ *   its text.
  *
  *   [map]
  *   escalators=1       on the area map, each escalator on a disc of its
@@ -293,6 +301,14 @@ static void log_line(const char *fmt, ...)
  *   hub=1              the last trip, while in the Waiting Room
  *   x=60, y=420, align=0, size=75, colour=FFFFFF
  *   time_x=0, time_y=0 ... death_metals_x, _y   one line moved on its own
+ *
+ *   [stomach]
+ *   show=1             "Stomach: 87%" - how full the fighter's stomach is, in
+ *                      the tower
+ *   notes=1            and " - healing" or " - stamina drains faster"
+ *   x=1880, y=410, align=2, size=80, colour=FFFFFF
+ *   low_colour=FF9628  its colour while stamina drains faster (stomach low)
+ *   heal_colour=50FF50 its colour while health comes back (stomach full)
  *
  *   [layout]
  *   key=F8             the key that opens the layout mode in the game (F1 to
@@ -393,6 +409,32 @@ struct bag_settings {
 };
 static struct bag_settings g_bag = {{1, 1880, 380, 2, 80, 0xFFFFFF, 0}, 0xFF3C3C};
 static struct block_settings g_effects = {1, 60, 240, 0, 75, 0xFFFFFF, 0};
+
+/* The stomach: its text, and the colours for "stamina drains faster" and "healing". */
+static const struct block_settings STOMACH_HOME = {1, 1880, 410, 2, 80, 0xFFFFFF, 0};
+struct stomach_settings {
+    struct block_settings b;
+    unsigned low_colour, heal_colour;
+    int notes;                  /* the "- healing" / "- stamina drains faster" words */
+};
+static struct stomach_settings g_stomach = {{1, 1880, 410, 2, 80, 0xFFFFFF, 0}, 0xFF9628, 0x50FF50, 1};
+
+/* Two parts that belong to other plugins, placed in the same layout mode: the
+ * Route Guide's lines (lid-route.ini [settings] enabled, x, y, size - always
+ * starting at x) and the Tower Layout line (lid-towerlayout.ini [settings] x, y,
+ * size - centred on x). Each plugin reads its own file again when it changes, so
+ * what the layout mode writes there shows a second later. Only while that
+ * plugin is in lid-plugins and switched on (its .dll, not .dll.off). */
+struct other_plugin {
+    const wchar_t *dll, *ini;
+    struct block_settings b;
+    const struct block_settings home;
+    int present;
+};
+static struct other_plugin g_route_part = {L"lid-route.dll", L"lid-route.ini", {1, 40, 330, 0, 90, 0xFFFFFF, 0},
+                                           {1, 40, 330, 0, 90, 0xFFFFFF, 0}, 0};
+static struct other_plugin g_tower_part = {L"lid-towerlayout.dll", L"lid-towerlayout.ini",
+                                           {1, 960, 120, 1, 110, 0xFFFFFF, 0}, {1, 960, 120, 1, 110, 0xFFFFFF, 0}, 0};
 
 enum { RUN_TIME, RUN_KC, RUN_SP, RUN_BLOOD, RUN_EXP, RUN_DM, RUN_DEATHS, RUN_CONTINUES, RUN_LINES };
 static const wchar_t *RUN_KEYS[RUN_LINES] = {L"time", L"kill_coins", L"sp", L"bloodnium", L"exp", L"death_metals",
@@ -542,7 +584,7 @@ static void moved_rect(int n, const float r[4], float out[4])
 /* The layout mode: the part being moved, and when it last changed. The game's
  * own parts come after ours, from PART_GAME on. */
 enum { PART_DURABILITY, PART_ENEMIES, PART_FLOOR, PART_MINIMAP, PART_RAGE, PART_BAG, PART_EFFECTS, PART_RUN,
-       PART_GAME, PARTS = PART_GAME + GAME_PARTS };
+       PART_STOMACH, PART_ROUTE, PART_TOWER, PART_GAME, PARTS = PART_GAME + GAME_PARTS };
 static struct {
     int on, part;
     int item;                   /* 0 the whole part, or one piece of it (1 on) */
@@ -709,6 +751,10 @@ static void read_settings(void)
     read_block(L"bag", &g_bag.b, &BAG_HOME);
     g_bag.full_colour = ini_colour(L"bag", L"full_colour", 0xFF3C3C, 0);
     read_block(L"effects", &g_effects, &EFFECTS_HOME);
+    read_block(L"stomach", &g_stomach.b, &STOMACH_HOME);
+    g_stomach.low_colour = ini_colour(L"stomach", L"low_colour", 0xFF9628, 0);
+    g_stomach.heal_colour = ini_colour(L"stomach", L"heal_colour", 0x50FF50, 0);
+    g_stomach.notes = ini_int(L"stomach", L"notes", 1, 0, 1);
     read_block(L"run", &g_run.b, &RUN_HOME);
     g_run.hub = ini_int(L"run", L"hub", 1, 0, 1);
     {
@@ -2310,6 +2356,8 @@ static void draw_rage(void *panel);
 static void draw_bag(void *panel);
 static void draw_effects(void *panel);
 static void draw_run(void *panel);
+static void draw_stomach(void *panel);
+static void draw_other_plugins(void);
 static void draw_layout_help(void);
 static struct { void **table; status_render_fn original; } g_status_hooked[4];
 static int g_status_nhooked;
@@ -3411,6 +3459,8 @@ static void status_render_hook(void *panel, void *hud)
     draw_bag(panel);
     draw_effects(panel);
     draw_run(panel);
+    draw_stomach(panel);
+    draw_other_plugins();
     draw_stand_ins();
     draw_layout_help();
     hud_transform_back(transform);
@@ -5678,6 +5728,64 @@ static void draw_run(void *panel)
     draw_block(&g_run.b, PART_RUN, lines, kinds, colours, n, g_run.off_x, g_run.off_y);
 }
 
+/* ---- the stomach: "Stomach: 87%" - the fighter's mHungryRate (0-100; the
+ * game caps it at 100). Below mHungryStaminaConsumpUpThreshold x 100, running
+ * and attacking cost more stamina; at mHungryHealthRecoveryThreshold x 100 or
+ * more, health comes back. Those live on the fighter's own pawn (the UI
+ * manager's mPlayerPawnBaseNative), not the common pawn the bag reads. Only in
+ * the tower: the stomach does not change in the Waiting Room. */
+static void draw_stomach(void *panel)
+{
+    wchar_t lines[1][80];
+    unsigned colour;
+    void *pawn, *stage;
+    float *rate, *tired, *heal;
+    const wchar_t *note = L"";
+    static int said;
+    int from;
+
+    if (!g_stomach.b.show || !g_ui || (!g_layout.on && !hud_visible(panel)))
+        return;
+    if (g_layout.on) {
+        swprintf(lines[0], 80, L"Stomach: 87%%%ls", g_stomach.notes ? L" - healing" : L"");
+        colour = g_stomach.heal_colour;
+        draw_block(&g_stomach.b, PART_STOMACH, lines, NULL, &colour, 1, NULL, NULL);
+        return;
+    }
+    stage = g_game ? object_at(g_game, L"mStageManager") : NULL;
+    if (!stage || call_returning(stage, L"IsInHub", NULL, 0) != 0)
+        return;
+    /* the fighter's own pawn: the common pawn's mPawn (the way proven in game), else the UI
+     * manager's own pointer to it */
+    pawn = object_at(object_at(g_ui, L"mPlayerCommonPawn"), L"mPawn");
+    from = 1;
+    if (!pawn || !value_at(pawn, L"mHungryRate", 4)) {
+        pawn = object_at(g_ui, L"mPlayerPawnBaseNative");
+        from = 2;
+    }
+    rate = pawn ? value_at(pawn, L"mHungryRate", 4) : NULL;
+    if (!said) {
+        said = 1;
+        log_line("stomach: the fighter's pawn %s%s", !pawn ? "was not found" : from == 1 ?
+                 "is the common pawn's mPawn" : "is the UI manager's mPlayerPawnBaseNative",
+                 rate ? "" : " - it has no mHungryRate");
+    }
+    if (!pawn || !rate || !(*rate >= 0 && *rate <= 1000))
+        return;
+    tired = value_at(pawn, L"mHungryStaminaConsumpUpThreshold", 4);
+    heal = value_at(pawn, L"mHungryHealthRecoveryThreshold", 4);
+    colour = g_stomach.b.colour;
+    if (tired && *rate < *tired * 100.0f) {
+        colour = g_stomach.low_colour;
+        note = L" - stamina drains faster";
+    } else if (heal && *heal > 0 && *rate >= *heal * 100.0f) {
+        colour = g_stomach.heal_colour;
+        note = L" - healing";
+    }
+    swprintf(lines[0], 80, L"Stomach: %d%%%ls", (int)(*rate + 0.5f), g_stomach.notes ? note : L"");
+    draw_block(&g_stomach.b, PART_STOMACH, lines, NULL, &colour, 1, NULL, NULL);
+}
+
 /* ----------------------------------------------------------- layout mode */
 
 /* F8 in the game (or the key in [layout]) opens the layout mode: Tab picks a
@@ -5693,7 +5801,8 @@ static void draw_run(void *panel)
  * the layout mode is open, those keys - and typing - are kept from the game;
  * every other key still reaches it. */
 static const wchar_t *PART_NAMES[PARTS] = {L"Durability numbers", L"Enemies counter", L"Floor info", L"Minimap",
-                                           L"Rage", L"Bag space", L"Mushroom effects", L"Run totals"};
+                                           L"Rage", L"Bag space", L"Mushroom effects", L"Run totals", L"Stomach",
+                                           L"Route guide", L"Tower layout line"};
 
 /* The text parts that are a block_settings, and where they go back to. */
 static struct block_settings *part_block(int part, const struct block_settings **home)
@@ -5702,6 +5811,9 @@ static struct block_settings *part_block(int part, const struct block_settings *
     case PART_BAG: *home = &BAG_HOME; return &g_bag.b;
     case PART_EFFECTS: *home = &EFFECTS_HOME; return &g_effects;
     case PART_RUN: *home = &RUN_HOME; return &g_run.b;
+    case PART_STOMACH: *home = &STOMACH_HOME; return &g_stomach.b;
+    case PART_ROUTE: *home = &g_route_part.home; return &g_route_part.b;
+    case PART_TOWER: *home = &g_tower_part.home; return &g_tower_part.b;
     default: return NULL;
     }
 }
@@ -5852,6 +5964,14 @@ static const struct option OPTIONS[] = {
     {L"Run totals", L"run", L"hub", L"The last run in the Waiting Room", &g_run.hub, 0, 1, 1, 1, OFF_ON, NULL},
     {L"Run totals", L"run", L"colour", L"Text colour", NULL, 0, 7, 1, 3, COLOUR_NAMES, &g_run.b.colour},
     {L"Run totals", L"run", L"background", L"Background", &g_run.b.background, 0, 1, 1, 0, OFF_ON, NULL},
+    {L"Stomach", L"stomach", L"show", L"Show", &g_stomach.b.show, 0, 1, 1, 1, OFF_ON, NULL},
+    {L"Stomach", L"stomach", L"notes", L"Say when it heals or tires", &g_stomach.notes, 0, 1, 1, 1, OFF_ON, NULL},
+    {L"Stomach", L"stomach", L"colour", L"Text colour", NULL, 0, 7, 1, 3, COLOUR_NAMES, &g_stomach.b.colour},
+    {L"Stomach", L"stomach", L"low_colour", L"Colour when stamina drains faster", NULL, 0, 7, 1, 1, COLOUR_NAMES,
+     &g_stomach.low_colour},
+    {L"Stomach", L"stomach", L"heal_colour", L"Colour when it heals", NULL, 0, 7, 1, 4, COLOUR_NAMES,
+     &g_stomach.heal_colour},
+    {L"Stomach", L"stomach", L"background", L"Background", &g_stomach.b.background, 0, 1, 1, 0, OFF_ON, NULL},
     {L"Minimap", L"minimap", L"show", L"Show", &g_mini.show, 0, 1, 1, 1, OFF_ON, NULL},
     {L"Minimap", L"minimap", L"zoom", L"Zoom", &g_mini.zoom, 0, 1, 1, 0, ZOOMS, NULL},
     {L"Minimap", L"minimap", L"zoom_percent", L"Fine zoom (%)", &g_mini.zoom_percent, 25, 400, 5, 100, NULL, NULL},
@@ -5946,6 +6066,115 @@ static void next_group(int way)
     g_layout.option = i;
 }
 
+/* ---- the other plugins' parts: where their files are, and whether they are on */
+static void other_plugin_path(const wchar_t *name, wchar_t *out)
+{
+    wchar_t *slash;
+
+    lstrcpynW(out, g_ini_path, MAX_PATH);
+    slash = wcsrchr(out, L'\\');
+    if (slash && (size_t)(slash - out) + 1 + wcslen(name) < MAX_PATH)
+        wcscpy(slash + 1, name);
+    else
+        out[0] = 0;
+}
+
+static int other_plugin_on(const struct other_plugin *o)
+{
+    wchar_t path[MAX_PATH];
+
+    other_plugin_path(o->dll, path);
+    return path[0] && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+/* The layout mode lists a part when it can be placed: ours always, another
+ * plugin's only while that plugin is on. */
+static int part_here(int part)
+{
+    if (part == PART_ROUTE)
+        return g_route_part.present;
+    if (part == PART_TOWER)
+        return g_tower_part.present;
+    return 1;
+}
+
+static void other_plugin_read(struct other_plugin *o, int has_switch)
+{
+    wchar_t path[MAX_PATH];
+
+    o->present = other_plugin_on(o);
+    other_plugin_path(o->ini, path);
+    if (!o->present || !path[0])
+        return;
+    o->b.x = clamp((int)GetPrivateProfileIntW(L"settings", L"x", o->home.x, path), 0, 1920);
+    o->b.y = clamp((int)GetPrivateProfileIntW(L"settings", L"y", o->home.y, path), 0, 1080);
+    o->b.size = clamp((int)GetPrivateProfileIntW(L"settings", L"size", o->home.size, path), 40, 300);
+    o->b.show = has_switch ? GetPrivateProfileIntW(L"settings", L"enabled", 1, path) != 0 : 1;
+    o->b.align = o->home.align;
+}
+
+static void other_plugins_read(void)
+{
+    other_plugin_read(&g_route_part, 1);
+    other_plugin_read(&g_tower_part, 0);
+    if (!part_here(g_layout.part))
+        g_layout.part = PART_DURABILITY;
+}
+
+static void other_plugin_write(const struct other_plugin *o, int has_switch, int say)
+{
+    wchar_t path[MAX_PATH], text[16];
+    static const wchar_t *keys[3] = {L"x", L"y", L"size"};
+    int values[3], i;
+
+    if (!o->present)
+        return;
+    other_plugin_path(o->ini, path);
+    if (!path[0])
+        return;
+    values[0] = o->b.x;
+    values[1] = o->b.y;
+    values[2] = o->b.size;
+    for (i = 0; i < 3; i++) {
+        swprintf(text, 16, L"%d", values[i]);
+        WritePrivateProfileStringW(L"settings", keys[i], text, path);
+    }
+    if (has_switch)
+        WritePrivateProfileStringW(L"settings", L"enabled", o->b.show ? L"1" : L"0", path);
+    WritePrivateProfileStringW(NULL, NULL, NULL, path);     /* flush */
+    if (say)
+        log_line("layout: %ls - x %d, y %d, size %d%%%s", o->ini, o->b.x, o->b.y, o->b.size,
+                 has_switch ? (o->b.show ? ", shown" : ", hidden") : "");
+}
+
+static void other_plugins_write(void)
+{
+    other_plugin_write(&g_route_part, 1, 1);
+    other_plugin_write(&g_tower_part, 0, 1);
+}
+
+/* In the layout mode, a sample of each where it goes (the plugins draw their own
+ * lines in the game; the sample shows the place even with nothing to show). */
+static void draw_other_plugins(void)
+{
+    wchar_t lines[3][80];
+    unsigned colours[3] = {0xE0E0E0, 0xFF5050, 0xFFFFFF};
+
+    if (!g_layout.on)
+        return;
+    if (g_route_part.present && g_route_part.b.show) {
+        swprintf(lines[0], 80, L"Route: 3 of 14 - next 4F");
+        swprintf(lines[1], 80, L"Take the red escalator: 23 m ahead, left");
+        swprintf(lines[2], 80, L"Up escalators here: red to 4F, blue to 4F");
+        draw_block(&g_route_part.b, PART_ROUTE, lines, NULL, colours, 3, NULL, NULL);
+    }
+    if (g_tower_part.present) {
+        unsigned white = 0xFFFFFF;
+        swprintf(lines[0], 80, L"Tower layout: Four Forcemen - in");
+        draw_block(&g_tower_part.b, PART_TOWER, lines, NULL, &white, 1, NULL, NULL);
+    }
+}
+
 static void layout_save(void)
 {
     WIN32_FILE_ATTRIBUTE_DATA a;
@@ -5996,9 +6225,9 @@ static void layout_save(void)
     ini_write(L"rage", L"size", g_rage.size);
     ini_write(L"rage", L"align", g_rage.align);
     {
-        static const wchar_t *sections[3] = {L"bag", L"effects", L"run"};
-        struct block_settings *blocks[3] = {&g_bag.b, &g_effects, &g_run.b};
-        for (i = 0; i < 3; i++) {
+        static const wchar_t *sections[4] = {L"bag", L"effects", L"run", L"stomach"};
+        struct block_settings *blocks[4] = {&g_bag.b, &g_effects, &g_run.b, &g_stomach.b};
+        for (i = 0; i < 4; i++) {
             ini_write(sections[i], L"x", blocks[i]->x);
             ini_write(sections[i], L"y", blocks[i]->y);
             ini_write(sections[i], L"size", blocks[i]->size);
@@ -6032,15 +6261,36 @@ static void layout_save(void)
     /* the file now says what is in use: no need to read it again */
     if (GetFileAttributesExW(g_ini_path, GetFileExInfoStandard, &a))
         g_ini_time = a.ftLastWriteTime;
+    other_plugins_write();
     log_line("layout: saved to lid-hud.ini (and %d options) - durability x %d, y %d, size %d%%, place %d; enemies x %d, y %d, "
              "size %d%%; minimap corner %d, x %d, y %d, size %d", OPTION_COUNT, g_set.x, g_set.y, g_set.size, g_set.position,
              g_enemies.x, g_enemies.y, g_enemies.size, g_mini.corner, g_mini.x, g_mini.y, g_mini.size);
 }
 
+static DWORD g_other_dirty;     /* another plugin's part moved: write its file (live) */
+
 static void layout_changed(void)
 {
     g_layout.changed = GetTickCount();
     g_settings_changed = 1;         /* the HUD draws its bars again at once */
+    if (g_layout.on && (g_layout.part == PART_ROUTE || g_layout.part == PART_TOWER))
+        g_other_dirty = g_layout.changed;
+}
+
+/* Each frame: a moved Route Guide or Tower Layout line goes to its plugin's file
+ * at once (at most five times a second), so its real lines move with the keys -
+ * each plugin reads its file again a quarter of a second after it changes. */
+static void other_plugins_live(void)
+{
+    static DWORD written;
+    DWORD now = GetTickCount();
+
+    if (!g_other_dirty || now - written < 200)
+        return;
+    g_other_dirty = 0;
+    written = now;
+    other_plugin_write(&g_route_part, 1, 0);
+    other_plugin_write(&g_tower_part, 0, 0);
 }
 
 /* The game's own part the layout mode has picked, or NULL. */
@@ -6178,10 +6428,13 @@ static void layout_other(UINT key)
         return;
     }
     if (b) {
-        if (key == 'C')
-            b->align = (b->align + 1) % 3;
-        else if (key == 'H')
-            b->show = !b->show;
+        if (key == 'C') {
+            if (g_layout.part != PART_ROUTE && g_layout.part != PART_TOWER)
+                b->align = (b->align + 1) % 3;
+        } else if (key == 'H') {
+            if (g_layout.part != PART_TOWER)        /* the tower line has no off switch of its own */
+                b->show = !b->show;
+        }
         else {
             b->x = home->x;
             b->y = home->y;
@@ -6270,10 +6523,12 @@ static int layout_key(UINT key, int repeat)
             return 1;
         g_layout.on = !g_layout.on;
         g_layout.page = 0;
-        if (g_layout.on)
+        if (g_layout.on) {
+            other_plugins_read();
             log_line("layout: open");
-        else
+        } else {
             layout_save();
+        }
         g_settings_changed = 1;
         return 1;
     }
@@ -6329,7 +6584,9 @@ static int layout_key(UINT key, int repeat)
     switch (key) {
     case VK_TAB:
         if (!repeat) {
-            g_layout.part = (g_layout.part + (shift ? PARTS - 1 : 1)) % PARTS;
+            do
+                g_layout.part = (g_layout.part + (shift ? PARTS - 1 : 1)) % PARTS;
+            while (!part_here(g_layout.part));
             g_layout.item = 0;
         }
         g_settings_changed = 1;
@@ -6488,7 +6745,10 @@ static void draw_layout_help(void)
         break;
     case PART_BAG:
     case PART_EFFECTS:
-    case PART_RUN: {
+    case PART_RUN:
+    case PART_STOMACH:
+    case PART_ROUTE:
+    case PART_TOWER: {
         const struct block_settings *home;
         struct block_settings *b = part_block(g_layout.part, &home);
         swprintf(what, 160, L"%ls%ls: x %d, y %d, size %d%%, %ls", PART_NAMES[g_layout.part],
@@ -6533,45 +6793,127 @@ static void draw_layout_help(void)
         menu_line(HELP[i], 960, 24 + (88 + 32 * i) * k, 1, 70, 0xFFFFFF);
 }
 
-/* The game window's key messages pass here first. */
-static WNDPROC g_old_window_proc;
+/* The game window's key messages pass here first. Up to four windows: the game's
+ * top window, and the one with the keyboard focus if that is another (keys go to
+ * the focus window), or the same window again if something replaced the plugin's
+ * place in it - each with the procedure it had before. */
+static struct { HWND h; WNDPROC old; int unicode; } g_hooked_windows[4];
+static int g_nhooked_windows;
 static HWND g_window;
-static int g_window_unicode;
+static DWORD g_key_seen_at;     /* when the window procedure last saw the layout key go down */
 
 static LRESULT CALLBACK layout_window_proc(HWND h, UINT msg, WPARAM w, LPARAM l)
 {
+    WNDPROC old = NULL;
+    int unicode = 1, i;
+
+    for (i = g_nhooked_windows - 1; i >= 0; i--)        /* the latest hook of this window */
+        if (g_hooked_windows[i].h == h) {
+            old = g_hooked_windows[i].old;
+            unicode = g_hooked_windows[i].unicode;
+            break;
+        }
+    if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && (UINT)w == g_layout_key)
+        g_key_seen_at = GetTickCount();
     if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && layout_key((UINT)w, (l & 0x40000000) != 0))
         return 0;
     if ((msg == WM_CHAR || msg == WM_SYSCHAR) && g_layout.on)
         return 0;
-    return g_window_unicode ? CallWindowProcW(g_old_window_proc, h, msg, w, l)
-                            : CallWindowProcA(g_old_window_proc, h, msg, w, l);
+    if (!old)
+        return unicode ? DefWindowProcW(h, msg, w, l) : DefWindowProcA(h, msg, w, l);
+    return unicode ? CallWindowProcW(old, h, msg, w, l) : CallWindowProcA(old, h, msg, w, l);
+}
+
+/* Put the plugin in front of `h`'s window procedure. */
+static int hook_window(HWND h, const char *why)
+{
+    wchar_t cls[64];
+    LONG_PTR old;
+    int unicode;
+
+    if (!h || g_nhooked_windows >= (int)(sizeof g_hooked_windows / sizeof g_hooked_windows[0]))
+        return 0;
+    if (GetWindowLongPtrW(h, GWLP_WNDPROC) == (LONG_PTR)layout_window_proc)
+        return 0;                   /* already in front: a second hook would see every key twice */
+    unicode = IsWindowUnicode(h);
+    old = unicode ? SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)layout_window_proc)
+                  : SetWindowLongPtrA(h, GWLP_WNDPROC, (LONG_PTR)layout_window_proc);
+    if (!old)
+        return 0;
+    g_hooked_windows[g_nhooked_windows].h = h;
+    g_hooked_windows[g_nhooked_windows].old = (WNDPROC)old;
+    g_hooked_windows[g_nhooked_windows].unicode = unicode;
+    g_nhooked_windows++;
+    if (!GetClassNameW(h, cls, 64))
+        cls[0] = 0;
+    log_line("layout: F%d in the game opens the layout mode (window \"%ls\"%s%s)", (int)(g_layout_key - VK_F1 + 1),
+             cls, why ? ", " : "", why ? why : "");
+    return 1;
 }
 
 /* `h` is the window in front: when it is the game's own, on this thread, its
  * key messages are watched (once per window). */
 static void watch_window(HWND h)
 {
-    wchar_t cls[64];
     DWORD pid = 0;
-    LONG_PTR old;
 
     if (g_window && IsWindow(g_window))
         return;
     g_window = NULL;
+    g_nhooked_windows = 0;
     if (!h || GetWindowThreadProcessId(h, &pid) != GetCurrentThreadId() || pid != GetCurrentProcessId())
         return;
-    g_window_unicode = IsWindowUnicode(h);
-    old = g_window_unicode ? SetWindowLongPtrW(h, GWLP_WNDPROC, (LONG_PTR)layout_window_proc)
-                           : SetWindowLongPtrA(h, GWLP_WNDPROC, (LONG_PTR)layout_window_proc);
-    if (!old)
+    if (hook_window(h, NULL))
+        g_window = h;
+}
+
+/* The layout key went down (Windows says so) but the window procedure never saw it:
+ * the keys go to another window (the one with the keyboard focus), or something
+ * took the plugin's place in the game window. Hook what is needed, say which in
+ * the log, and open (or close) the layout mode for that press. */
+static void check_layout_key(HWND front)
+{
+    static int was_down;
+    static DWORD pressed_at;
+    DWORD now = GetTickCount(), pid = 0;
+    int down;
+
+    if (!g_window || !front)
         return;
-    g_old_window_proc = (WNDPROC)old;
-    g_window = h;
-    if (!GetClassNameW(h, cls, 64))
-        cls[0] = 0;
-    log_line("layout: F%d in the game opens the layout mode (window \"%ls\")", (int)(g_layout_key - VK_F1 + 1),
-             cls);
+    GetWindowThreadProcessId(front, &pid);
+    down = pid == GetCurrentProcessId() && (GetAsyncKeyState((int)g_layout_key) & 0x8000);
+    if (down && !was_down)
+        pressed_at = now;
+    was_down = down;
+    if (!pressed_at || now - pressed_at < 250)
+        return;
+    if (g_key_seen_at && (int)(g_key_seen_at - pressed_at) > -500 && (int)(g_key_seen_at - pressed_at) < 2000) {
+        pressed_at = 0;             /* the procedure saw it, just before or after the frame did */
+        return;
+    }
+    pressed_at = 0;
+    {
+        HWND focus = GetFocus();
+        LONG_PTR current = GetWindowLongPtrW(g_window, GWLP_WNDPROC);
+        HMODULE owner = NULL;
+        wchar_t name[MAX_PATH] = L"?", cls[64] = L"?";
+
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)current, &owner);
+        if (owner)
+            GetModuleFileNameW(owner, name, MAX_PATH);
+        if (focus)
+            GetClassNameW(focus, cls, 64);
+        log_line("layout: F%d was pressed but its key message never came here - the keyboard focus is %s (\"%ls\"), "
+                 "the game window's procedure is now %s (%ls)", (int)(g_layout_key - VK_F1 + 1),
+                 !focus ? "nowhere" : focus == g_window ? "the game window" : "another window", cls,
+                 current == (LONG_PTR)layout_window_proc ? "the plugin's" : "someone else's", name);
+        if (focus && focus != g_window)
+            hook_window(focus, "the keyboard focus window");
+        else
+            hook_window(g_window, "hooked again in front");
+    }
+    layout_key(g_layout_key, 0);
 }
 
 /* ----------------------------------------------------------- each frame */
@@ -6598,6 +6940,8 @@ static void on_frame(HWND front)
 
     watch_settings();
     watch_window(front);
+    check_layout_key(front);
+    other_plugins_live();
     g_game = world_game();
     ui = object_at(g_game, L"mUIManager");
     g_ui = ui;

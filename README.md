@@ -38,6 +38,13 @@ for the [LiD Plugin Loader](https://github.com/NicoMullin/LiD-Plugin-Loader).
 - **Bag space** (0.10.0). "Bag: 12 / 20" - turns red when the bag is full.
 - **Mushroom effects** (0.10.0). Each mushroom effect running on you, in the
   game's own words, with its time left: "Attack Up 30%   0:24".
+- **Other plugins' lines** (0.13.0). With the Route Guide or Tower Layout
+  plugin on, their lines are parts of the layout mode too - moved and sized
+  the same way, and written to that plugin's own `lid-route.ini` or
+  `lid-towerlayout.ini` (each reads it again within a second).
+- **Stomach** (0.13.0). "Stomach: 87%" in the tower - orange while it is low
+  enough that running and attacking cost more stamina, green while it is full
+  enough to heal you.
 - **Run totals** (0.10.0). A trip into the tower, from leaving the Waiting Room
   until coming back: its time, and the Kill Coins, SP, Bloodnium, EXP and Death
   Metals it brought, and how many times the fighter died and was continued
@@ -168,7 +175,8 @@ loss=0        ; its colour for a loss, and gain= for a gain: 0 red, 1 orange,
 gain=4        ; 2 yellow, 3 white, 4 green, 5 cyan, 6 blue, 7 magenta
 
 ; Every part with text - [durability], [enemies], [floor], [rage], [bag],
-; [effects], [run] - also takes background=1: a dark box behind its text.
+; [effects], [run], [stomach] - also takes background=1: a dark box behind
+; its text.
 
 [enemies]
 show=1        ; "Enemies left: 12 / 20" while you explore a floor
@@ -268,6 +276,14 @@ x=60                ; (and y, align, size, colour as for [bag])
 y=420
 time_x=0            ; one line moved on its own: time_, kill_coins_, sp_,
 time_y=0            ; bloodnium_, exp_, death_metals_, deaths_, continues_
+
+[stomach]
+show=1              ; "Stomach: 87%", in the tower
+notes=1             ; and " - healing" or " - stamina drains faster"
+x=1880              ; (and y, align, size, colour as for [bag])
+y=410
+low_colour=FF9628   ; while stamina drains faster (stomach low)
+heal_colour=50FF50  ; while it heals you (stomach full)
 
 [layout]
 key=F8              ; the key that opens the layout mode (F1 to F12)

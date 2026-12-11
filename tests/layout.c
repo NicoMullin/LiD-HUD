@@ -180,6 +180,15 @@ int main(void)
     check("Page Up back to the whole part", g_layout.item, 0);
     press('C');
     check("the whole part: C centres it", g_run.b.align, 1);
+    press(VK_TAB);
+    check("Tab: the stomach", g_layout.part, PART_STOMACH);
+    press(VK_UP);
+    check("stomach y", g_stomach.b.y, STOMACH_HOME.y - 1);
+    press('H');
+    check("H hides it", g_stomach.b.show, 0);
+    press('H');
+    press('R');
+    check("R puts it back", g_stomach.b.y, STOMACH_HOME.y);
 
     puts("the game's own parts:");
     press(VK_TAB);
@@ -533,6 +542,59 @@ int main(void)
             snprintf(line, sizeof line, "%s: a ??? one", what[k]);
             check(line, is_blueprint_id(&s) && is_unknown_id(&s), unknown[k]);
         }
+    }
+
+    puts("other plugins' parts (the Route Guide and Tower Layout lines):");
+    {
+        wchar_t route_dll[MAX_PATH], tower_dll[MAX_PATH], route_ini[MAX_PATH], tower_ini[MAX_PATH];
+        HANDLE f;
+        int guard;
+
+        if (g_layout.on)
+            press(VK_F8);                               /* closed, to start */
+        other_plugin_path(L"lid-route.dll", route_dll);
+        other_plugin_path(L"lid-towerlayout.dll", tower_dll);
+        other_plugin_path(L"lid-route.ini", route_ini);
+        other_plugin_path(L"lid-towerlayout.ini", tower_ini);
+        DeleteFileW(route_dll);
+        DeleteFileW(tower_dll);
+        WritePrivateProfileStringW(L"settings", L"x", L"50", route_ini);
+        WritePrivateProfileStringW(L"settings", L"key", L"7", tower_ini);
+        press(VK_F8);
+        for (guard = 0; guard < PARTS + 2 && g_layout.part != PART_STOMACH; guard++)
+            press(VK_TAB);
+        press(VK_TAB);
+        check("with neither plugin there, Tab skips both parts", g_layout.part, PART_GAME + GP_HEALTH);
+        press(VK_F8);
+
+        f = CreateFileW(route_dll, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        CloseHandle(f);
+        f = CreateFileW(tower_dll, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+        CloseHandle(f);
+        press(VK_F8);                                   /* opening reads their files */
+        check("the route guide's place is read from lid-route.ini", g_route_part.b.x, 50);
+        for (guard = 0; guard < PARTS + 2 && g_layout.part != PART_STOMACH; guard++)
+            press(VK_TAB);
+        press(VK_TAB);
+        check("Tab: the route guide", g_layout.part, PART_ROUTE);
+        press(VK_RIGHT);
+        press('C');
+        check("C leaves it starting at x (the plugin draws it that way)", g_route_part.b.align, 0);
+        press('H');
+        press(VK_TAB);
+        check("Tab: the tower layout line", g_layout.part, PART_TOWER);
+        press(VK_DOWN);
+        press(VK_F8);                                   /* closing writes their files */
+        check("closing writes the route guide's x to lid-route.ini",
+              (int)GetPrivateProfileIntW(L"settings", L"x", 0, route_ini), 51);
+        check("... and H switched it off there", (int)GetPrivateProfileIntW(L"settings", L"enabled", 1, route_ini), 0);
+        check("... the tower line's y to lid-towerlayout.ini",
+              (int)GetPrivateProfileIntW(L"settings", L"y", 0, tower_ini), 121);
+        check("... leaving its other settings alone", (int)GetPrivateProfileIntW(L"settings", L"key", 0, tower_ini), 7);
+        DeleteFileW(route_dll);
+        DeleteFileW(tower_dll);
+        DeleteFileW(route_ini);
+        DeleteFileW(tower_ini);
     }
 
     DeleteFileW(g_ini_path);

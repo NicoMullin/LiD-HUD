@@ -29,6 +29,11 @@ game shows its HUD.
   gave.
 - **Bag space:** "Bag: 12 / 20", red when the bag is full.
 - **Mushroom effects:** each one running on you, with its time left.
+- **Route Guide and Tower Layout lines:** with those plugins on, F8 moves and
+  sizes their lines too (plugin 0.13.0).
+- **Stomach:** "Stomach: 87%" in the tower - orange while it is low enough
+  that running and attacking cost more stamina, green while it is full enough
+  to heal you (plugin 0.13.0).
 - **Run totals:** a trip into the tower, from the Waiting Room and back - its
   time, the Kill Coins, SP, Bloodnium, EXP and Death Metals it brought, and how
   many times the fighter died and was continued. The last trip stays up in the
